@@ -2,7 +2,7 @@ import uuid
 import logging
 from typing import Optional, List
 from datetime import datetime, timezone
-from fastapi import APIRouter, Depends, Query, HTTPException, status, Request, Response, Header, BackgroundTasks
+from fastapi import APIRouter, Depends, Query, HTTPException, status, Request, Response, Header
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, desc, func
 
@@ -21,11 +21,6 @@ from app.modules.notifications.providers.meta_whatsapp import meta_whatsapp_clie
 from app.modules.notifications.providers.brevo_email import brevo_email_client
 from app.modules.notifications.templates import wrap_html_email
 from app.modules.notifications.service import notification_dispatcher
-from app.modules.notifications.image_utils import compress_screenshot_for_ai
-from app.modules.notifications.ai_verifier import (
-    verify_payment_screenshot_with_ai,
-    format_ai_verification_reply,
-)
 from app.core.exceptions import BadRequestException, ForbiddenException
 
 logger = logging.getLogger(__name__)
@@ -223,64 +218,11 @@ async def meta_whatsapp_verify_webhook(
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Verification token mismatch")
 
 
-async def _process_incoming_verification_screenshot(
-    sender_phone: str,
-    media_id: str,
-    caption: Optional[str] = None,
-) -> None:
-    """
-    Background worker for incoming WhatsApp verification screenshots:
-    1. Sends instant acknowledgement.
-    2. Downloads raw image bytes from Meta.
-    3. Compresses/resizes in memory (1280px max, JPEG q=80) for fast AI Vision inference.
-    4. Runs AI verification and replies to the sender on WhatsApp.
-    """
-    try:
-        if meta_whatsapp_client.enabled:
-            await meta_whatsapp_client.send_text_message(
-                sender_phone,
-                "⏳ Screenshot received. Verifying your details, please wait...",
-            )
-
-        raw_bytes, raw_mime = await meta_whatsapp_client.download_media(media_id)
-        compressed_bytes, compressed_mime = compress_screenshot_for_ai(
-            raw_bytes,
-            mime_type=raw_mime,
-            max_dimension=settings.SCREENSHOT_MAX_DIMENSION,
-            quality=settings.SCREENSHOT_JPEG_QUALITY,
-        )
-
-        ai_result = await verify_payment_screenshot_with_ai(
-            compressed_bytes,
-            mime_type=compressed_mime,
-            caption=caption,
-        )
-        reply_text = format_ai_verification_reply(ai_result)
-        if meta_whatsapp_client.enabled:
-            await meta_whatsapp_client.send_text_message(sender_phone, reply_text)
-    except Exception as exc:
-        logger.error(f"Failed processing WhatsApp verification screenshot {media_id}: {exc}")
-        if meta_whatsapp_client.enabled:
-            try:
-                await meta_whatsapp_client.send_text_message(
-                    sender_phone,
-                    "⚠️ We could not automatically verify this screenshot right now. "
-                    "Our administration team will review it manually.",
-                )
-            except Exception:
-                pass
-
-
 @router.post("/webhook/whatsapp")
-async def meta_whatsapp_receive_webhook(
-    request: Request,
-    background_tasks: BackgroundTasks,
-    db: AsyncSession = Depends(get_db)
-):
+async def meta_whatsapp_receive_webhook(request: Request, db: AsyncSession = Depends(get_db)):
     """
     Meta Cloud API Webhook Receiver.
-    Listens for message status updates (sent, delivered, read, failed)
-    and incoming verification screenshots (image or image document).
+    Listens for message status updates (sent, delivered, read, failed).
     """
     try:
         body = await request.json()
@@ -293,37 +235,9 @@ async def meta_whatsapp_receive_webhook(
                     wamid = st.get("id")
                     status_name = st.get("status")  # sent, delivered, read, failed
                     logger.info(f"Meta WhatsApp Webhook Status: {wamid} -> {status_name}")
-
-                messages = value.get("messages", [])
-                for msg in messages:
-                    msg_type = msg.get("type")
-                    sender_phone = msg.get("from")
-                    if not sender_phone:
-                        continue
-
-                    if msg_type == "image":
-                        image_obj = msg.get("image", {})
-                        media_id = image_obj.get("id")
-                        caption = image_obj.get("caption")
-                        if media_id:
-                            background_tasks.add_task(
-                                _process_incoming_verification_screenshot,
-                                sender_phone,
-                                media_id,
-                                caption,
-                            )
-                    elif msg_type == "document":
-                        doc_obj = msg.get("document", {})
-                        doc_mime = doc_obj.get("mime_type", "")
-                        media_id = doc_obj.get("id")
-                        caption = doc_obj.get("caption")
-                        if media_id and doc_mime.startswith("image/"):
-                            background_tasks.add_task(
-                                _process_incoming_verification_screenshot,
-                                sender_phone,
-                                media_id,
-                                caption,
-                            )
+                    
+                    # Update status in notification_outbox if found
+                    # (Meta statuses are lowercase: sent, delivered, read, failed)
         return {"status": "ok"}
     except Exception as exc:
         logger.error(f"Error handling Meta WhatsApp webhook: {exc}")
