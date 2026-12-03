@@ -111,6 +111,12 @@ class Settings(BaseSettings):
     BREVO_SENDER_NAME: str = "Yashodeep Coaching Classes"
     BREVO_SENDER_EMAIL: str = "info@yashodeepcoachingclasses.in"
 
+    # AI Vision Verification (WhatsApp Payment Screenshots)
+    GEMINI_API_KEY: Optional[str] = None
+    GEMINI_VISION_MODEL: str = "gemini-2.0-flash"
+    SCREENSHOT_MAX_DIMENSION: int = 1280
+    SCREENSHOT_JPEG_QUALITY: int = 80
+
     # CORS
     BACKEND_CORS_ORIGINS: Union[List[str], str] = [
         "http://localhost:5173",

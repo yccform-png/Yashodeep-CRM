@@ -1,7 +1,7 @@
 import re
 import uuid
 import logging
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Tuple
 import httpx
 
 from app.core.config import settings
@@ -216,6 +216,37 @@ class MetaWhatsAppClient:
             except httpx.RequestError as exc:
                 logger.error(f"Network error connecting to Meta WhatsApp API: {exc}")
                 raise RuntimeError(f"Network connection error to Meta Cloud API: {exc}")
+
+    async def download_media(self, media_id: str) -> Tuple[bytes, str]:
+        """
+        Fetches the temporary download URL for a Meta WhatsApp media_id and downloads
+        its raw binary bytes in memory. Returns (content_bytes, mime_type).
+        """
+        if not self.access_token:
+            raise RuntimeError("META_WHATSAPP_ACCESS_TOKEN is not configured")
+
+        meta_url = f"https://graph.facebook.com/{self.api_version}/{media_id}"
+        headers = {"Authorization": f"Bearer {self.access_token}"}
+
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            info_resp = await client.get(meta_url, headers=headers)
+            if info_resp.status_code >= 400:
+                raise RuntimeError(
+                    f"Failed to fetch Meta media metadata ({info_resp.status_code}): {info_resp.text}"
+                )
+
+            info_json = info_resp.json()
+            download_url = info_json.get("url")
+            mime_type = info_json.get("mime_type", "image/jpeg")
+            if not download_url:
+                raise RuntimeError(f"Meta media metadata missing download url for {media_id}")
+
+            media_resp = await client.get(download_url, headers=headers)
+            if media_resp.status_code >= 400:
+                raise RuntimeError(
+                    f"Failed to download Meta media binary ({media_resp.status_code})"
+                )
+            return media_resp.content, mime_type
 
 
 meta_whatsapp_client = MetaWhatsAppClient()
